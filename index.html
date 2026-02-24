@@ -1,0 +1,1195 @@
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+
+// ─── Solubility Data (g per 100g water) ─────────────────────────────────
+const SOLUBILITY_DATA = {
+  KNO3: [
+    [0, 13.3],[10, 20.9],[20, 31.6],[30, 45.8],[40, 63.9],
+    [50, 85.5],[60, 110],[70, 138],[80, 169],[90, 202],[100, 246]
+  ],
+  NaCl: [
+    [0, 35.7],[10, 35.8],[20, 36.0],[30, 36.3],[40, 36.6],
+    [50, 37.0],[60, 37.3],[70, 37.8],[80, 38.4],[90, 39.0],[100, 39.8]
+  ]
+};
+
+function lerp(data, temp) {
+  if (temp <= data[0][0]) return data[0][1];
+  if (temp >= data[data.length - 1][0]) return data[data.length - 1][1];
+  for (let i = 0; i < data.length - 1; i++) {
+    if (temp >= data[i][0] && temp <= data[i + 1][0]) {
+      const t = (temp - data[i][0]) / (data[i + 1][0] - data[i][0]);
+      return data[i][1] + t * (data[i + 1][1] - data[i][1]);
+    }
+  }
+  return data[0][1];
+}
+
+function getSolubility(substance, temp) {
+  return lerp(SOLUBILITY_DATA[substance], temp);
+}
+
+// ─── Constants ───────────────────────────────────────────────────────────
+const STEPS = [
+  { id: "safety", label: "안전 장비", icon: "🥽" },
+  { id: "predict", label: "예상하기", icon: "🤔" },
+  { id: "heat", label: "가열하기", icon: "🔥" },
+  { id: "cool", label: "냉각하기", icon: "🧊" },
+  { id: "filter", label: "거르기", icon: "🔬" },
+  { id: "result", label: "결과 정리", icon: "📝" },
+];
+
+const SAFETY_ITEMS = [
+  { id: "coat", label: "실험복", icon: "🥼" },
+  { id: "goggles", label: "보안경", icon: "🥽" },
+  { id: "gloves", label: "실험용 장갑", icon: "🧤" },
+  { id: "heatgloves", label: "내열 장갑", icon: "🔥" },
+];
+
+// ─── Particle Component ─────────────────────────────────────────────────
+function Particles({ kno3Dissolved, naclDissolved, kno3Solid, naclSolid, temperature, isHeating, waterAmount }) {
+  const canvasRef = useRef(null);
+  const particlesRef = useRef([]);
+  const frameRef = useRef(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+
+    const waterLevel = Math.min(0.75, 0.3 + waterAmount / 30);
+    const waterTop = H * (1 - waterLevel);
+
+    // Generate particles
+    const particles = [];
+    const totalKD = Math.round(kno3Dissolved * 3);
+    const totalND = Math.round(naclDissolved * 5);
+    const totalKS = Math.round(kno3Solid * 2.5);
+    const totalNS = Math.round(naclSolid * 4);
+
+    for (let i = 0; i < Math.min(totalKD, 60); i++) {
+      particles.push({
+        type: "kno3_d", x: Math.random() * W, y: waterTop + Math.random() * (H - waterTop),
+        vx: (Math.random() - 0.5) * 1.5, vy: (Math.random() - 0.5) * 1.5, size: 3 + Math.random() * 2,
+      });
+    }
+    for (let i = 0; i < Math.min(totalND, 30); i++) {
+      particles.push({
+        type: "nacl_d", x: Math.random() * W, y: waterTop + Math.random() * (H - waterTop),
+        vx: (Math.random() - 0.5) * 1.5, vy: (Math.random() - 0.5) * 1.5, size: 2.5 + Math.random() * 1.5,
+      });
+    }
+    for (let i = 0; i < Math.min(totalKS, 50); i++) {
+      particles.push({
+        type: "kno3_s", x: W * 0.2 + Math.random() * W * 0.6, y: H - 10 - Math.random() * 30,
+        vx: 0, vy: 0, size: 4 + Math.random() * 3,
+      });
+    }
+    for (let i = 0; i < Math.min(totalNS, 20); i++) {
+      particles.push({
+        type: "nacl_s", x: W * 0.15 + Math.random() * W * 0.7, y: H - 5 - Math.random() * 25,
+        vx: 0, vy: 0, size: 3 + Math.random() * 2,
+      });
+    }
+    particlesRef.current = particles;
+
+    const speed = 0.3 + temperature / 80;
+
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      // Water
+      const waterAlpha = 0.25 + (temperature / 100) * 0.1;
+      ctx.fillStyle = `rgba(100,180,255,${waterAlpha})`;
+      ctx.beginPath();
+      ctx.moveTo(0, waterTop);
+      const t = Date.now() / 600;
+      for (let x = 0; x <= W; x += 2) {
+        const waveH = isHeating ? 3 + temperature / 30 : 1.5;
+        ctx.lineTo(x, waterTop + Math.sin(x / 15 + t) * waveH);
+      }
+      ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
+
+      // Bubbles when boiling
+      if (temperature > 90) {
+        for (let i = 0; i < 5; i++) {
+          const bx = Math.random() * W;
+          const by = waterTop + 20 + Math.random() * (H - waterTop - 30);
+          ctx.beginPath();
+          ctx.arc(bx, by, 2 + Math.random() * 3, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(255,255,255,0.4)";
+          ctx.fill();
+        }
+      }
+
+      // Particles
+      for (const p of particlesRef.current) {
+        if (p.type.endsWith("_d")) {
+          p.x += p.vx * speed;
+          p.y += p.vy * speed;
+          if (p.x < 5 || p.x > W - 5) p.vx *= -1;
+          if (p.y < waterTop + 5 || p.y > H - 5) p.vy *= -1;
+          p.x = Math.max(5, Math.min(W - 5, p.x));
+          p.y = Math.max(waterTop + 5, Math.min(H - 5, p.y));
+        }
+
+        ctx.beginPath();
+        if (p.type === "kno3_d") {
+          ctx.fillStyle = "rgba(60,130,246,0.7)";
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        } else if (p.type === "nacl_d") {
+          ctx.fillStyle = "rgba(239,68,68,0.65)";
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        } else if (p.type === "kno3_s") {
+          ctx.fillStyle = "rgba(37,99,235,0.85)";
+          const s = p.size;
+          ctx.moveTo(p.x, p.y - s);
+          ctx.lineTo(p.x + s * 0.8, p.y + s * 0.5);
+          ctx.lineTo(p.x - s * 0.8, p.y + s * 0.5);
+          ctx.closePath();
+        } else if (p.type === "nacl_s") {
+          ctx.fillStyle = "rgba(220,38,38,0.8)";
+          ctx.rect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+        }
+        ctx.fill();
+      }
+
+      frameRef.current = requestAnimationFrame(draw);
+    }
+    draw();
+    return () => cancelAnimationFrame(frameRef.current);
+  }, [kno3Dissolved, naclDissolved, kno3Solid, naclSolid, temperature, isHeating, waterAmount]);
+
+  return <canvas ref={canvasRef} width={220} height={200} style={{ width: "100%", height: "100%", borderRadius: 8 }} />;
+}
+
+// ─── Solubility Curve Graph ─────────────────────────────────────────────
+function SolubilityCurve({ currentTemp, waterAmount, kno3Total, naclTotal }) {
+  const W = 320, H = 220, pad = { t: 20, r: 20, b: 35, l: 45 };
+  const gw = W - pad.l - pad.r, gh = H - pad.t - pad.b;
+
+  const scaleX = (t) => pad.l + (t / 100) * gw;
+  const scaleY = (s) => pad.t + gh - (s / 260) * gh;
+
+  const pathD = (data) =>
+    data.map((d, i) => `${i === 0 ? "M" : "L"}${scaleX(d[0]).toFixed(1)},${scaleY(d[1]).toFixed(1)}`).join(" ");
+
+  const kno3Path = pathD(SOLUBILITY_DATA.KNO3);
+  const naclPath = pathD(SOLUBILITY_DATA.NaCl);
+
+  const kno3Sol = getSolubility("KNO3", currentTemp);
+  const naclSol = getSolubility("NaCl", currentTemp);
+
+  // For the given water amount, max dissolvable
+  const kno3Max = (kno3Sol * waterAmount) / 100;
+  const naclMax = (naclSol * waterAmount) / 100;
+
+  return (
+    <div style={{ background: "rgba(15,23,42,0.6)", borderRadius: 12, padding: "12px 8px 8px", border: "1px solid rgba(100,160,255,0.15)" }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: "#94a3b8", textAlign: "center", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>
+        용해도 곡선 (물 100g 기준)
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }}>
+        {/* Grid */}
+        {[0, 50, 100, 150, 200, 250].map((s) => (
+          <g key={s}>
+            <line x1={pad.l} y1={scaleY(s)} x2={W - pad.r} y2={scaleY(s)} stroke="rgba(148,163,184,0.12)" strokeWidth={0.5} />
+            <text x={pad.l - 5} y={scaleY(s) + 3} fill="#64748b" fontSize={9} textAnchor="end" fontFamily="monospace">{s}</text>
+          </g>
+        ))}
+        {[0, 20, 40, 60, 80, 100].map((t) => (
+          <g key={t}>
+            <line x1={scaleX(t)} y1={pad.t} x2={scaleX(t)} y2={H - pad.b} stroke="rgba(148,163,184,0.12)" strokeWidth={0.5} />
+            <text x={scaleX(t)} y={H - pad.b + 14} fill="#64748b" fontSize={9} textAnchor="middle" fontFamily="monospace">{t}°C</text>
+          </g>
+        ))}
+
+        {/* Curves */}
+        <path d={kno3Path} fill="none" stroke="#3b82f6" strokeWidth={2.5} strokeLinecap="round" />
+        <path d={naclPath} fill="none" stroke="#ef4444" strokeWidth={2.5} strokeLinecap="round" />
+
+        {/* Current temp line */}
+        <line x1={scaleX(currentTemp)} y1={pad.t} x2={scaleX(currentTemp)} y2={H - pad.b}
+          stroke="#fbbf24" strokeWidth={1.5} strokeDasharray="4 3" opacity={0.8} />
+
+        {/* Dots at current temp */}
+        <circle cx={scaleX(currentTemp)} cy={scaleY(kno3Sol)} r={5} fill="#3b82f6" stroke="#fff" strokeWidth={1.5} />
+        <circle cx={scaleX(currentTemp)} cy={scaleY(naclSol)} r={5} fill="#ef4444" stroke="#fff" strokeWidth={1.5} />
+
+        {/* Labels */}
+        <text x={scaleX(85)} y={scaleY(210)} fill="#60a5fa" fontSize={10} fontWeight={700}>KNO₃</text>
+        <text x={scaleX(70)} y={scaleY(50)} fill="#f87171" fontSize={10} fontWeight={700}>NaCl</text>
+
+        {/* Axis labels */}
+        <text x={pad.l + gw / 2} y={H - 3} fill="#94a3b8" fontSize={10} textAnchor="middle" fontFamily="'Noto Sans KR'">온도 (°C)</text>
+        <text x={12} y={pad.t + gh / 2} fill="#94a3b8" fontSize={9} textAnchor="middle" fontFamily="'Noto Sans KR'" transform={`rotate(-90,12,${pad.t + gh / 2})`}>용해도 (g/100g 물)</text>
+      </svg>
+
+      <div style={{ display: "flex", gap: 8, marginTop: 6, fontSize: 11, color: "#cbd5e1", fontFamily: "'Noto Sans KR'" }}>
+        <div style={{ flex: 1, background: "rgba(59,130,246,0.12)", borderRadius: 8, padding: "6px 8px", border: "1px solid rgba(59,130,246,0.25)" }}>
+          <div style={{ color: "#60a5fa", fontWeight: 700, fontSize: 10 }}>KNO₃</div>
+          <div>{currentTemp}°C → <b>{kno3Sol.toFixed(1)}g</b>/100g</div>
+          <div style={{ fontSize: 10, color: "#94a3b8" }}>물 {waterAmount}g → 최대 {kno3Max.toFixed(1)}g</div>
+        </div>
+        <div style={{ flex: 1, background: "rgba(239,68,68,0.12)", borderRadius: 8, padding: "6px 8px", border: "1px solid rgba(239,68,68,0.25)" }}>
+          <div style={{ color: "#f87171", fontWeight: 700, fontSize: 10 }}>NaCl</div>
+          <div>{currentTemp}°C → <b>{naclSol.toFixed(1)}g</b>/100g</div>
+          <div style={{ fontSize: 10, color: "#94a3b8" }}>물 {waterAmount}g → 최대 {naclMax.toFixed(1)}g</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Thermometer ─────────────────────────────────────────────────────────
+function Thermometer({ temperature }) {
+  const pct = Math.min(100, Math.max(0, temperature));
+  const color = pct < 30 ? "#3b82f6" : pct < 60 ? "#f59e0b" : "#ef4444";
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <div style={{ position: "relative", width: 28, height: 120, background: "rgba(15,23,42,0.8)", borderRadius: 14, border: "2px solid rgba(148,163,184,0.2)", overflow: "hidden" }}>
+        <div style={{
+          position: "absolute", bottom: 0, left: 2, right: 2, borderRadius: "0 0 12px 12px",
+          height: `${8 + pct * 0.88}%`, background: `linear-gradient(to top, ${color}, ${color}dd)`,
+          transition: "height 0.5s ease, background 0.5s ease",
+        }} />
+        <div style={{ position: "absolute", bottom: 0, left: "50%", transform: "translateX(-50%)", width: 18, height: 18, borderRadius: "50%", background: color, border: "2px solid rgba(255,255,255,0.15)", transition: "background 0.5s ease" }} />
+      </div>
+      <div style={{ fontSize: 28, fontWeight: 800, color, fontFamily: "'JetBrains Mono', monospace", transition: "color 0.5s ease", textShadow: `0 0 20px ${color}40` }}>
+        {temperature.toFixed(0)}°C
+      </div>
+    </div>
+  );
+}
+
+// ─── Beaker Visual ───────────────────────────────────────────────────────
+function BeakerView({ children, label, size = "normal", glow }) {
+  const s = size === "small" ? { w: 120, h: 150 } : { w: 200, h: 220 };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+      <div style={{
+        width: s.w, height: s.h, borderRadius: "0 0 16px 16px", border: "2px solid rgba(148,163,184,0.25)",
+        borderTop: "3px solid rgba(148,163,184,0.35)", background: "rgba(15,23,42,0.4)",
+        position: "relative", overflow: "hidden",
+        boxShadow: glow ? `0 0 30px ${glow}30, inset 0 0 20px ${glow}10` : "none",
+        transition: "box-shadow 0.5s ease",
+      }}>
+        {children}
+      </div>
+      {label && <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Noto Sans KR'", fontWeight: 600 }}>{label}</div>}
+    </div>
+  );
+}
+
+// ─── Mass Balance Panel ──────────────────────────────────────────────────
+function MassBalance({ kno3D, kno3S, naclD, naclS, waterAmount }) {
+  const Bar = ({ label, dissolved, solid, total, color }) => {
+    const dp = total > 0 ? (dissolved / total) * 100 : 0;
+    const sp = total > 0 ? (solid / total) * 100 : 0;
+    return (
+      <div style={{ marginBottom: 6 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#cbd5e1", marginBottom: 2, fontFamily: "'Noto Sans KR'" }}>
+          <span style={{ fontWeight: 700, color }}>{label}</span>
+          <span>녹음: {dissolved.toFixed(2)}g | 고체: {solid.toFixed(2)}g</span>
+        </div>
+        <div style={{ height: 10, background: "rgba(15,23,42,0.6)", borderRadius: 5, overflow: "hidden", display: "flex" }}>
+          <div style={{ width: `${dp}%`, background: `${color}88`, transition: "width 0.5s ease" }} />
+          <div style={{ width: `${sp}%`, background: color, transition: "width 0.5s ease" }} />
+        </div>
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "#64748b", marginTop: 1 }}>
+          <span>용해(투명)</span><span>고체(결정)</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ background: "rgba(15,23,42,0.6)", borderRadius: 12, padding: 12, border: "1px solid rgba(100,160,255,0.15)" }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: "#94a3b8", marginBottom: 8, fontFamily: "'Noto Sans KR'" }}>⚖️ 물질 수지 (질량 보존)</div>
+      <Bar label="KNO₃ (질산 칼륨)" dissolved={kno3D} solid={kno3S} total={10} color="#3b82f6" />
+      <Bar label="NaCl (염화 나트륨)" dissolved={naclD} solid={naclS} total={2} color="#ef4444" />
+      <div style={{ fontSize: 10, color: "#64748b", marginTop: 4, fontFamily: "'Noto Sans KR'" }}>
+        💧 물: {waterAmount}g (= {waterAmount}mL)
+      </div>
+    </div>
+  );
+}
+
+// ─── Main App ────────────────────────────────────────────────────────────
+export default function VirtualLab() {
+  const [step, setStep] = useState(0);
+  const [safetyChecked, setSafetyChecked] = useState({});
+  const [prediction, setPrediction] = useState("");
+  const [predictionReason, setPredictionReason] = useState("");
+  const [temperature, setTemperature] = useState(20);
+  const [isHeating, setIsHeating] = useState(false);
+  const [isStirring, setIsStirring] = useState(false);
+  const [heatPower, setHeatPower] = useState(2); // 1=약 2=중 3=강
+  const [allDissolved, setAllDissolved] = useState(false);
+  const [isCooling, setIsCooling] = useState(false);
+  const [iceAmount, setIceAmount] = useState(50);
+  const [coolingDone, setCoolingDone] = useState(false);
+  const [filterStep, setFilterStep] = useState(0); // 0=fold1, 1=fold2, 2=place, 3=pour, 4=done
+  const [quizAnswers, setQuizAnswers] = useState({});
+  const [showQuizResult, setShowQuizResult] = useState(false);
+  const [stirAngle, setStirAngle] = useState(0);
+  const [showHint, setShowHint] = useState(0);
+  const [labNotes, setLabNotes] = useState("");
+  const [waterAmount, setWaterAmount] = useState(10);
+  const [kno3Amount, setKno3Amount] = useState(10);
+  const [naclAmount, setNaclAmount] = useState(2);
+  const [showVariableMode, setShowVariableMode] = useState(false);
+  const [experimentHistory, setExperimentHistory] = useState([]);
+  const [showMicroscope, setShowMicroscope] = useState(false);
+  const [warningMsg, setWarningMsg] = useState("");
+
+  const heatingRef = useRef(null);
+  const coolingRef = useRef(null);
+  const stirRef = useRef(null);
+
+  // Calculate dissolved / solid amounts
+  const kno3Solubility = getSolubility("KNO3", temperature);
+  const naclSolubility = getSolubility("NaCl", temperature);
+  const kno3MaxDissolve = (kno3Solubility * waterAmount) / 100;
+  const naclMaxDissolve = (naclSolubility * waterAmount) / 100;
+  const kno3Dissolved = Math.min(kno3Amount, kno3MaxDissolve);
+  const kno3Solid = Math.max(0, kno3Amount - kno3MaxDissolve);
+  const naclDissolved = Math.min(naclAmount, naclMaxDissolve);
+  const naclSolid = Math.max(0, naclAmount - naclMaxDissolve);
+
+  const allSafetyDone = SAFETY_ITEMS.every((s) => safetyChecked[s.id]);
+  const currentStep = STEPS[step];
+
+  // Heating logic
+  useEffect(() => {
+    if (isHeating && step === 2) {
+      heatingRef.current = setInterval(() => {
+        setTemperature((t) => {
+          const next = t + heatPower * 0.5;
+          if (next >= 100) {
+            setWarningMsg("⚠️ 물이 끓고 있습니다! 증발에 주의하세요!");
+            setTimeout(() => setWarningMsg(""), 3000);
+            return 100;
+          }
+          return next;
+        });
+      }, 100);
+    } else {
+      clearInterval(heatingRef.current);
+    }
+    return () => clearInterval(heatingRef.current);
+  }, [isHeating, heatPower, step]);
+
+  // Check if all dissolved
+  useEffect(() => {
+    if (kno3Solid <= 0.01 && naclSolid <= 0.01 && temperature > 50) {
+      setAllDissolved(true);
+    }
+  }, [kno3Solid, naclSolid, temperature]);
+
+  // Cooling logic
+  useEffect(() => {
+    if (isCooling && step === 3) {
+      coolingRef.current = setInterval(() => {
+        setTemperature((t) => {
+          const rate = iceAmount / 100;
+          const next = t - rate * 0.8;
+          if (next <= 5) {
+            setIsCooling(false);
+            setCoolingDone(true);
+            return 5;
+          }
+          return next;
+        });
+      }, 100);
+    } else {
+      clearInterval(coolingRef.current);
+    }
+    return () => clearInterval(coolingRef.current);
+  }, [isCooling, iceAmount, step]);
+
+  // Stirring animation
+  useEffect(() => {
+    if (isStirring) {
+      stirRef.current = setInterval(() => {
+        setStirAngle((a) => (a + 8) % 360);
+      }, 50);
+    } else {
+      clearInterval(stirRef.current);
+    }
+    return () => clearInterval(stirRef.current);
+  }, [isStirring]);
+
+  const goNext = () => {
+    if (step === 2 && !allDissolved) {
+      setWarningMsg("⚠️ 혼합물이 아직 완전히 녹지 않았습니다. 충분히 가열해 주세요!");
+      setTimeout(() => setWarningMsg(""), 3000);
+      return;
+    }
+    if (step === 3 && !coolingDone) {
+      setWarningMsg("⚠️ 아직 충분히 냉각되지 않았습니다.");
+      setTimeout(() => setWarningMsg(""), 3000);
+      return;
+    }
+    if (step === 4 && filterStep < 4) {
+      setWarningMsg("⚠️ 거름 과정을 완료해 주세요.");
+      setTimeout(() => setWarningMsg(""), 3000);
+      return;
+    }
+    setStep((s) => Math.min(s + 1, STEPS.length - 1));
+  };
+
+  const goBack = () => setStep((s) => Math.max(s - 1, 0));
+
+  const saveExperiment = () => {
+    setExperimentHistory((h) => [...h, {
+      water: waterAmount, kno3: kno3Amount, nacl: naclAmount,
+      kno3Crystallized: kno3Solid.toFixed(2), naclCrystallized: naclSolid.toFixed(2),
+      finalTemp: temperature.toFixed(0),
+    }]);
+  };
+
+  const hints = [
+    "💡 힌트 1: 용해도 곡선에서 두 물질의 기울기를 비교해 보세요.",
+    "💡 힌트 2: 온도가 낮아질 때 어떤 물질의 용해도가 더 크게 변하나요?",
+    "💡 힌트 3: KNO₃는 온도에 따라 용해도가 급격히 변하지만, NaCl은 거의 일정합니다. 따라서 냉각하면 KNO₃가 먼저 석출됩니다!",
+  ];
+
+  // ─── Render Panels ───────────────────────────────────────────────────
+  const renderSafety = () => (
+    <div style={{ textAlign: "center" }}>
+      <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>🧪 안전 장비 착용</h2>
+      <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 20, fontFamily: "'Noto Sans KR'" }}>실험을 시작하기 전에 모든 안전 장비를 착용하세요.</p>
+      <div style={{ display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
+        {SAFETY_ITEMS.map((item) => {
+          const checked = safetyChecked[item.id];
+          return (
+            <button key={item.id} onClick={() => setSafetyChecked((s) => ({ ...s, [item.id]: !s[item.id] }))}
+              style={{
+                width: 110, height: 120, borderRadius: 16, border: checked ? "2px solid #22c55e" : "2px solid rgba(148,163,184,0.2)",
+                background: checked ? "rgba(34,197,94,0.12)" : "rgba(15,23,42,0.5)", cursor: "pointer",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6,
+                transition: "all 0.3s ease", transform: checked ? "scale(1.05)" : "scale(1)",
+              }}>
+              <span style={{ fontSize: 36 }}>{item.icon}</span>
+              <span style={{ fontSize: 12, color: checked ? "#22c55e" : "#94a3b8", fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>{item.label}</span>
+              {checked && <span style={{ fontSize: 16 }}>✅</span>}
+            </button>
+          );
+        })}
+      </div>
+      {allSafetyDone && (
+        <div style={{ marginTop: 20, padding: "12px 20px", background: "rgba(34,197,94,0.15)", borderRadius: 12, border: "1px solid rgba(34,197,94,0.3)", color: "#22c55e", fontFamily: "'Noto Sans KR'", fontSize: 14, fontWeight: 600, animation: "fadeIn 0.5s ease" }}>
+          ✅ 모든 안전 장비 착용 완료! 다음 단계로 진행하세요.
+        </div>
+      )}
+    </div>
+  );
+
+  const renderPredict = () => (
+    <div>
+      <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>🤔 예상하기</h2>
+      <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 16, fontFamily: "'Noto Sans KR'" }}>용해도 곡선을 참고하여, 냉각 시 먼저 석출되는 물질을 예상해 보세요.</p>
+
+      <div style={{ display: "flex", gap: 12, marginBottom: 16 }}>
+        {["KNO₃ (질산 칼륨)", "NaCl (염화 나트륨)"].map((opt) => (
+          <button key={opt} onClick={() => setPrediction(opt)}
+            style={{
+              flex: 1, padding: "14px 12px", borderRadius: 12, cursor: "pointer",
+              border: prediction === opt ? "2px solid #fbbf24" : "2px solid rgba(148,163,184,0.2)",
+              background: prediction === opt ? "rgba(251,191,36,0.12)" : "rgba(15,23,42,0.5)",
+              color: prediction === opt ? "#fbbf24" : "#94a3b8", fontSize: 14, fontWeight: 700,
+              fontFamily: "'Noto Sans KR'", transition: "all 0.3s ease",
+            }}>
+            {opt}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ marginBottom: 12 }}>
+        <label style={{ fontSize: 12, color: "#94a3b8", fontFamily: "'Noto Sans KR'", fontWeight: 600 }}>그렇게 생각한 근거를 적어보세요:</label>
+        <textarea value={predictionReason} onChange={(e) => setPredictionReason(e.target.value)}
+          placeholder="용해도 곡선을 보면..."
+          style={{
+            width: "100%", minHeight: 70, marginTop: 6, padding: 12, borderRadius: 10,
+            background: "rgba(15,23,42,0.6)", border: "1px solid rgba(148,163,184,0.2)",
+            color: "#e2e8f0", fontSize: 13, fontFamily: "'Noto Sans KR'", resize: "vertical", outline: "none",
+            boxSizing: "border-box",
+          }} />
+      </div>
+
+      {/* Hint system */}
+      <div style={{ marginTop: 8 }}>
+        {showHint > 0 && hints.slice(0, showHint).map((h, i) => (
+          <div key={i} style={{ padding: "8px 12px", background: "rgba(251,191,36,0.08)", borderRadius: 8, marginBottom: 6, color: "#fbbf24", fontSize: 12, fontFamily: "'Noto Sans KR'", border: "1px solid rgba(251,191,36,0.15)" }}>
+            {h}
+          </div>
+        ))}
+        {showHint < 3 && (
+          <button onClick={() => setShowHint((h) => h + 1)}
+            style={{ padding: "6px 14px", borderRadius: 8, background: "rgba(251,191,36,0.1)", border: "1px solid rgba(251,191,36,0.2)", color: "#fbbf24", fontSize: 12, cursor: "pointer", fontFamily: "'Noto Sans KR'" }}>
+            💡 힌트 보기 ({showHint}/3)
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderHeat = () => (
+    <div>
+      <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>🔥 가열하기</h2>
+      <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 12, fontFamily: "'Noto Sans KR'" }}>
+        물 {waterAmount}mL에 혼합물(KNO₃ {kno3Amount}g + NaCl {naclAmount}g)을 넣고 가열하세요.
+      </p>
+
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 180px" }}>
+          <BeakerView label={`${waterAmount > 0 ? waterAmount : 0}mL 비커`} glow={isHeating ? "#ef4444" : null}>
+            <Particles kno3Dissolved={kno3Dissolved} naclDissolved={naclDissolved}
+              kno3Solid={kno3Solid} naclSolid={naclSolid}
+              temperature={temperature} isHeating={isHeating} waterAmount={waterAmount} />
+            {isStirring && (
+              <div style={{ position: "absolute", top: "10%", left: "50%", transform: `translateX(-50%) rotate(${stirAngle}deg)`, transformOrigin: "50% 80%", fontSize: 28, transition: "transform 0.05s linear", pointerEvents: "none" }}>
+                🥄
+              </div>
+            )}
+          </BeakerView>
+
+          {/* Flame visualization */}
+          {isHeating && (
+            <div style={{ textAlign: "center", marginTop: -4, fontSize: heatPower === 1 ? 16 : heatPower === 2 ? 22 : 28, animation: "flicker 0.3s infinite alternate" }}>
+              🔥{heatPower >= 2 && "🔥"}{heatPower >= 3 && "🔥"}
+            </div>
+          )}
+        </div>
+
+        <div style={{ flex: "1 1 200px", display: "flex", flexDirection: "column", gap: 10 }}>
+          <Thermometer temperature={temperature} />
+
+          <div style={{ display: "flex", gap: 6 }}>
+            <button onClick={() => setIsHeating(!isHeating)}
+              style={{
+                flex: 1, padding: "10px 8px", borderRadius: 10, cursor: "pointer", fontSize: 13, fontWeight: 700,
+                background: isHeating ? "rgba(239,68,68,0.2)" : "rgba(239,68,68,0.08)",
+                border: isHeating ? "2px solid #ef4444" : "2px solid rgba(239,68,68,0.2)",
+                color: isHeating ? "#ef4444" : "#94a3b8", fontFamily: "'Noto Sans KR'", transition: "all 0.3s",
+              }}>
+              {isHeating ? "🔥 가열 중지" : "🔥 가열 시작"}
+            </button>
+            <button onClick={() => setIsStirring(!isStirring)}
+              style={{
+                flex: 1, padding: "10px 8px", borderRadius: 10, cursor: "pointer", fontSize: 13, fontWeight: 700,
+                background: isStirring ? "rgba(59,130,246,0.2)" : "rgba(59,130,246,0.08)",
+                border: isStirring ? "2px solid #3b82f6" : "2px solid rgba(59,130,246,0.2)",
+                color: isStirring ? "#3b82f6" : "#94a3b8", fontFamily: "'Noto Sans KR'", transition: "all 0.3s",
+              }}>
+              {isStirring ? "🥄 젓는 중..." : "🥄 젓기"}
+            </button>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>
+              불 세기: {["", "약불 🕯️", "중불 🔥", "강불 🔥🔥🔥"][heatPower]}
+            </div>
+            <div style={{ display: "flex", gap: 4 }}>
+              {[1, 2, 3].map((p) => (
+                <button key={p} onClick={() => setHeatPower(p)}
+                  style={{
+                    flex: 1, padding: "6px 0", borderRadius: 8, cursor: "pointer", fontSize: 11,
+                    background: heatPower === p ? "rgba(251,191,36,0.2)" : "rgba(15,23,42,0.5)",
+                    border: heatPower === p ? "1px solid #fbbf24" : "1px solid rgba(148,163,184,0.15)",
+                    color: heatPower === p ? "#fbbf24" : "#64748b", fontFamily: "'Noto Sans KR'",
+                  }}>
+                  {["", "약", "중", "강"][p]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {allDissolved && (
+            <div style={{ padding: "8px 12px", background: "rgba(34,197,94,0.12)", borderRadius: 8, border: "1px solid rgba(34,197,94,0.25)", color: "#22c55e", fontSize: 12, fontFamily: "'Noto Sans KR'", fontWeight: 600 }}>
+              ✅ 혼합물이 모두 녹았습니다! 가열을 중지하고 냉각 단계로 이동하세요.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderCool = () => (
+    <div>
+      <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>🧊 냉각하기</h2>
+      <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 12, fontFamily: "'Noto Sans KR'" }}>얼음이 든 비커에 용액 비커를 넣어 냉각합니다.</p>
+
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 180px", position: "relative" }}>
+          <BeakerView label="냉각 중인 비커" glow={isCooling ? "#3b82f6" : null}>
+            <Particles kno3Dissolved={kno3Dissolved} naclDissolved={naclDissolved}
+              kno3Solid={kno3Solid} naclSolid={naclSolid}
+              temperature={temperature} isHeating={false} waterAmount={waterAmount} />
+          </BeakerView>
+          {isCooling && (
+            <div style={{ position: "absolute", top: -8, left: -8, right: -8, bottom: 20, borderRadius: 20, border: "3px solid rgba(59,130,246,0.3)", background: "rgba(59,130,246,0.05)", pointerEvents: "none", animation: "pulse 2s infinite" }} />
+          )}
+        </div>
+
+        <div style={{ flex: "1 1 200px", display: "flex", flexDirection: "column", gap: 10 }}>
+          <Thermometer temperature={temperature} />
+
+          <div>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>
+              🧊 얼음 양: {iceAmount}%
+            </div>
+            <input type="range" min={10} max={100} value={iceAmount} onChange={(e) => setIceAmount(Number(e.target.value))}
+              style={{ width: "100%", accentColor: "#3b82f6" }} />
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "#64748b" }}>
+              <span>적게</span><span>많이</span>
+            </div>
+          </div>
+
+          <button onClick={() => setIsCooling(!isCooling)}
+            style={{
+              padding: "12px", borderRadius: 10, cursor: "pointer", fontSize: 14, fontWeight: 700,
+              background: isCooling ? "rgba(59,130,246,0.2)" : "rgba(59,130,246,0.08)",
+              border: isCooling ? "2px solid #3b82f6" : "2px solid rgba(59,130,246,0.2)",
+              color: isCooling ? "#60a5fa" : "#94a3b8", fontFamily: "'Noto Sans KR'", transition: "all 0.3s",
+            }}>
+            {isCooling ? "🧊 냉각 중..." : coolingDone ? "✅ 냉각 완료" : "🧊 냉각 시작"}
+          </button>
+
+          {kno3Solid > 0.1 && (
+            <div style={{ padding: "8px 12px", background: "rgba(59,130,246,0.1)", borderRadius: 8, border: "1px solid rgba(59,130,246,0.2)", color: "#60a5fa", fontSize: 12, fontFamily: "'Noto Sans KR'" }}>
+              💎 결정이 석출되고 있습니다! (KNO₃: {kno3Solid.toFixed(2)}g)
+            </div>
+          )}
+
+          {coolingDone && (
+            <div style={{ padding: "8px 12px", background: "rgba(34,197,94,0.12)", borderRadius: 8, border: "1px solid rgba(34,197,94,0.25)", color: "#22c55e", fontSize: 12, fontFamily: "'Noto Sans KR'", fontWeight: 600 }}>
+              ✅ 충분히 냉각되었습니다! 거름 단계로 이동하세요.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Microscope view */}
+      <button onClick={() => setShowMicroscope(!showMicroscope)}
+        style={{ marginTop: 12, padding: "8px 16px", borderRadius: 8, background: "rgba(168,85,247,0.1)", border: "1px solid rgba(168,85,247,0.25)", color: "#a855f7", fontSize: 12, cursor: "pointer", fontFamily: "'Noto Sans KR'", fontWeight: 600 }}>
+        🔬 {showMicroscope ? "현미경 닫기" : "결정 현미경으로 관찰하기"}
+      </button>
+      {showMicroscope && (
+        <div style={{ marginTop: 8, padding: 16, background: "rgba(15,23,42,0.8)", borderRadius: 16, border: "2px solid rgba(168,85,247,0.2)" }}>
+          <div style={{ fontSize: 12, color: "#a855f7", fontWeight: 700, marginBottom: 8, fontFamily: "'Noto Sans KR'" }}>🔬 현미경 관찰 (x100)</div>
+          <MicroscopeView kno3Amount={kno3Solid} naclAmount={naclSolid} coolingSpeed={iceAmount} />
+          <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 6, fontFamily: "'Noto Sans KR'" }}>
+            {iceAmount > 70 ? "빠른 냉각 → 작고 많은 결정이 생성됩니다." : iceAmount > 40 ? "보통 속도 → 중간 크기의 결정이 생성됩니다." : "느린 냉각 → 크고 깨끗한 결정이 생성됩니다."}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const renderFilter = () => {
+    const filterSteps = [
+      { label: "거름종이 반으로 접기", icon: "📄", desc: "거름종이를 반으로 접으세요" },
+      { label: "다시 반으로 접기", icon: "📄", desc: "한 번 더 반으로 접으세요 (1/4)" },
+      { label: "깔때기에 장착", icon: "🔽", desc: "접은 거름종이를 깔때기에 넣으세요" },
+      { label: "용액 붓기", icon: "🫗", desc: "냉각된 용액을 천천히 부으세요" },
+      { label: "거름 완료!", icon: "✅", desc: "거름이 완료되었습니다" },
+    ];
+
+    return (
+      <div>
+        <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>🔬 거르기</h2>
+        <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 16, fontFamily: "'Noto Sans KR'" }}>냉각한 용액을 거름 장치로 걸러 고체와 용액을 분리합니다.</p>
+
+        {/* Filter steps */}
+        <div style={{ display: "flex", gap: 4, marginBottom: 16 }}>
+          {filterSteps.map((fs, i) => (
+            <div key={i} style={{
+              flex: 1, textAlign: "center", padding: "8px 4px", borderRadius: 10,
+              background: i === filterStep ? "rgba(168,85,247,0.15)" : i < filterStep ? "rgba(34,197,94,0.1)" : "rgba(15,23,42,0.4)",
+              border: i === filterStep ? "1px solid rgba(168,85,247,0.3)" : "1px solid rgba(148,163,184,0.1)",
+              opacity: i > filterStep ? 0.4 : 1, transition: "all 0.3s",
+            }}>
+              <div style={{ fontSize: 20, marginBottom: 2 }}>{i < filterStep ? "✅" : fs.icon}</div>
+              <div style={{ fontSize: 9, color: i === filterStep ? "#c084fc" : "#94a3b8", fontWeight: 600, fontFamily: "'Noto Sans KR'" }}>{fs.label}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Filter animation area */}
+        <div style={{ display: "flex", gap: 16, justifyContent: "center", alignItems: "flex-end", marginBottom: 12 }}>
+          {/* Funnel */}
+          <div style={{ textAlign: "center" }}>
+            <svg width={120} height={160} viewBox="0 0 120 160">
+              {/* Funnel shape */}
+              <polygon points="20,10 100,10 75,80 45,80" fill="rgba(148,163,184,0.15)" stroke="rgba(148,163,184,0.3)" strokeWidth={1.5} />
+              <rect x={50} y={80} width={20} height={50} fill="rgba(148,163,184,0.1)" stroke="rgba(148,163,184,0.3)" strokeWidth={1.5} />
+              {/* Filter paper */}
+              {filterStep >= 2 && (
+                <polygon points="25,15 95,15 72,75 48,75" fill="rgba(245,245,220,0.3)" stroke="rgba(245,245,220,0.5)" strokeWidth={1} />
+              )}
+              {/* Residue on filter */}
+              {filterStep >= 4 && (
+                <>
+                  <ellipse cx={60} cy={50} rx={18} ry={6} fill="rgba(59,130,246,0.6)" />
+                  <text x={60} y={53} textAnchor="middle" fontSize={8} fill="#fff">KNO₃</text>
+                </>
+              )}
+              {/* Dripping */}
+              {filterStep >= 3 && (
+                <>
+                  <circle cx={60} cy={135} r={2} fill="rgba(100,180,255,0.5)">
+                    <animate attributeName="cy" values="100;145" dur="1s" repeatCount="indefinite" />
+                    <animate attributeName="opacity" values="1;0" dur="1s" repeatCount="indefinite" />
+                  </circle>
+                </>
+              )}
+            </svg>
+          </div>
+
+          {/* Result beakers */}
+          {filterStep >= 4 && (
+            <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ width: 70, height: 80, borderRadius: "0 0 10px 10px", border: "2px solid rgba(148,163,184,0.25)", background: "rgba(59,130,246,0.1)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <div style={{ width: 30, height: 15, background: "rgba(59,130,246,0.5)", borderRadius: 4 }} />
+                </div>
+                <div style={{ fontSize: 10, color: "#60a5fa", marginTop: 4, fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>거름종이 위<br />({kno3Solid.toFixed(1)}g)</div>
+              </div>
+              <div style={{ textAlign: "center" }}>
+                <div style={{ width: 70, height: 80, borderRadius: "0 0 10px 10px", border: "2px solid rgba(148,163,184,0.25)", background: "rgba(100,180,255,0.15)", display: "flex", alignItems: "flex-end", justifyContent: "center", overflow: "hidden" }}>
+                  <div style={{ width: "100%", height: "60%", background: "rgba(100,180,255,0.2)" }} />
+                </div>
+                <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 4, fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>여액(거른 액)<br />(NaCl 용해)</div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {filterStep < 4 && (
+          <button onClick={() => setFilterStep((f) => Math.min(f + 1, 4))}
+            style={{
+              padding: "12px 24px", borderRadius: 10, cursor: "pointer", fontSize: 14, fontWeight: 700,
+              background: "rgba(168,85,247,0.15)", border: "2px solid rgba(168,85,247,0.3)",
+              color: "#c084fc", fontFamily: "'Noto Sans KR'", transition: "all 0.3s", display: "block", margin: "0 auto",
+            }}>
+            {filterSteps[filterStep].desc} →
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderResult = () => {
+    const q1Correct = quizAnswers.q1 === "kno3";
+    const q2Correct = quizAnswers.q2 === "nacl";
+    const q3Correct = quizAnswers.q3 === "solubility";
+
+    return (
+      <div>
+        <h2 style={{ fontSize: 20, color: "#f1f5f9", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>📝 결과 정리</h2>
+        <p style={{ color: "#94a3b8", fontSize: 13, marginBottom: 16, fontFamily: "'Noto Sans KR'" }}>실험 결과를 정리하고 문제를 풀어보세요.</p>
+
+        {/* Summary cards */}
+        <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 140px", padding: 12, borderRadius: 12, background: "rgba(59,130,246,0.1)", border: "1px solid rgba(59,130,246,0.2)" }}>
+            <div style={{ fontSize: 11, color: "#60a5fa", fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>거름종이 위 (고체)</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: "#3b82f6", fontFamily: "'JetBrains Mono'" }}>{kno3Solid.toFixed(2)}g</div>
+            <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Noto Sans KR'" }}>KNO₃ 결정</div>
+          </div>
+          <div style={{ flex: "1 1 140px", padding: 12, borderRadius: 12, background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.15)" }}>
+            <div style={{ fontSize: 11, color: "#f87171", fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>여액 속 (용해)</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: "#ef4444", fontFamily: "'JetBrains Mono'" }}>{naclDissolved.toFixed(2)}g</div>
+            <div style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Noto Sans KR'" }}>NaCl + 소량 KNO₃</div>
+          </div>
+        </div>
+
+        {/* Quiz */}
+        <div style={{ background: "rgba(15,23,42,0.6)", borderRadius: 12, padding: 16, border: "1px solid rgba(100,160,255,0.15)", marginBottom: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#f1f5f9", marginBottom: 12, fontFamily: "'Noto Sans KR'" }}>🧪 확인 문제</div>
+
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6, fontFamily: "'Noto Sans KR'" }}>1. 냉각 시 석출된 고체 물질은?</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {[{ val: "kno3", label: "질산 칼륨 (KNO₃)" }, { val: "nacl", label: "염화 나트륨 (NaCl)" }].map((o) => (
+                <button key={o.val} onClick={() => setQuizAnswers((a) => ({ ...a, q1: o.val }))}
+                  style={{
+                    flex: 1, padding: "8px", borderRadius: 8, cursor: "pointer", fontSize: 12,
+                    background: quizAnswers.q1 === o.val ? "rgba(251,191,36,0.15)" : "rgba(15,23,42,0.5)",
+                    border: quizAnswers.q1 === o.val ? "1px solid #fbbf24" : "1px solid rgba(148,163,184,0.15)",
+                    color: quizAnswers.q1 === o.val ? "#fbbf24" : "#94a3b8", fontFamily: "'Noto Sans KR'",
+                  }}>{o.label}</button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6, fontFamily: "'Noto Sans KR'" }}>2. 여액(거른 용액) 속에 녹아있는 물질은?</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {[{ val: "kno3only", label: "KNO₃만" }, { val: "nacl", label: "NaCl + 소량 KNO₃" }, { val: "nothing", label: "아무것도 없다" }].map((o) => (
+                <button key={o.val} onClick={() => setQuizAnswers((a) => ({ ...a, q2: o.val }))}
+                  style={{
+                    flex: 1, padding: "8px", borderRadius: 8, cursor: "pointer", fontSize: 11,
+                    background: quizAnswers.q2 === o.val ? "rgba(251,191,36,0.15)" : "rgba(15,23,42,0.5)",
+                    border: quizAnswers.q2 === o.val ? "1px solid #fbbf24" : "1px solid rgba(148,163,184,0.15)",
+                    color: quizAnswers.q2 === o.val ? "#fbbf24" : "#94a3b8", fontFamily: "'Noto Sans KR'",
+                  }}>{o.label}</button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: "#cbd5e1", marginBottom: 6, fontFamily: "'Noto Sans KR'" }}>3. 이 분리법의 핵심 원리는?</div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {[{ val: "density", label: "밀도 차이" }, { val: "solubility", label: "온도에 따른 용해도 차" }, { val: "boiling", label: "끓는점 차이" }].map((o) => (
+                <button key={o.val} onClick={() => setQuizAnswers((a) => ({ ...a, q3: o.val }))}
+                  style={{
+                    flex: "1 1 auto", padding: "8px 10px", borderRadius: 8, cursor: "pointer", fontSize: 11,
+                    background: quizAnswers.q3 === o.val ? "rgba(251,191,36,0.15)" : "rgba(15,23,42,0.5)",
+                    border: quizAnswers.q3 === o.val ? "1px solid #fbbf24" : "1px solid rgba(148,163,184,0.15)",
+                    color: quizAnswers.q3 === o.val ? "#fbbf24" : "#94a3b8", fontFamily: "'Noto Sans KR'",
+                  }}>{o.label}</button>
+              ))}
+            </div>
+          </div>
+
+          <button onClick={() => setShowQuizResult(true)}
+            style={{
+              width: "100%", padding: "10px", borderRadius: 10, cursor: "pointer", fontSize: 14, fontWeight: 700,
+              background: "rgba(34,197,94,0.15)", border: "2px solid rgba(34,197,94,0.3)",
+              color: "#22c55e", fontFamily: "'Noto Sans KR'",
+            }}>
+            ✅ 채점하기
+          </button>
+
+          {showQuizResult && (
+            <div style={{ marginTop: 12 }}>
+              {[
+                { q: "1번", correct: q1Correct, answer: "질산 칼륨(KNO₃)", explain: "KNO₃는 온도에 따른 용해도 변화가 크므로 냉각 시 석출됩니다." },
+                { q: "2번", correct: q2Correct, answer: "NaCl + 소량 KNO₃", explain: "NaCl은 온도에 따른 용해도 변화가 작아 대부분 녹아있고, KNO₃도 소량 녹아있습니다." },
+                { q: "3번", correct: q3Correct, answer: "온도에 따른 용해도 차", explain: "두 물질의 온도별 용해도 차이를 이용하여 재결정법으로 분리합니다." },
+              ].map((r) => (
+                <div key={r.q} style={{ padding: "8px 10px", marginBottom: 6, borderRadius: 8, background: r.correct ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.08)", border: `1px solid ${r.correct ? "rgba(34,197,94,0.2)" : "rgba(239,68,68,0.2)"}` }}>
+                  <div style={{ fontSize: 12, color: r.correct ? "#22c55e" : "#ef4444", fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>
+                    {r.q}: {r.correct ? "✅ 정답!" : `❌ 오답 (정답: ${r.answer})`}
+                  </div>
+                  <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2, fontFamily: "'Noto Sans KR'" }}>{r.explain}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Prediction comparison */}
+        {prediction && (
+          <div style={{ background: "rgba(251,191,36,0.06)", borderRadius: 12, padding: 12, border: "1px solid rgba(251,191,36,0.15)", marginBottom: 12 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#fbbf24", marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>📋 나의 예상과 비교</div>
+            <div style={{ fontSize: 12, color: "#cbd5e1", fontFamily: "'Noto Sans KR'" }}>
+              예상: <b>{prediction}</b>이 먼저 석출된다.
+              {prediction.includes("KNO") ? " → ✅ 예상이 맞았습니다!" : " → ❌ 실제로는 KNO₃가 먼저 석출됩니다."}
+            </div>
+            {predictionReason && (
+              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4, fontFamily: "'Noto Sans KR'" }}>나의 근거: "{predictionReason}"</div>
+            )}
+          </div>
+        )}
+
+        {/* Lab notes */}
+        <div>
+          <div style={{ fontSize: 12, color: "#94a3b8", fontWeight: 600, marginBottom: 4, fontFamily: "'Noto Sans KR'" }}>📓 실험 노트</div>
+          <textarea value={labNotes} onChange={(e) => setLabNotes(e.target.value)}
+            placeholder="실험에서 관찰한 내용이나 느낀 점을 자유롭게 기록하세요..."
+            style={{
+              width: "100%", minHeight: 80, padding: 12, borderRadius: 10,
+              background: "rgba(15,23,42,0.6)", border: "1px solid rgba(148,163,184,0.2)",
+              color: "#e2e8f0", fontSize: 13, fontFamily: "'Noto Sans KR'", resize: "vertical", outline: "none",
+              boxSizing: "border-box",
+            }} />
+        </div>
+      </div>
+    );
+  };
+
+  const renderStepContent = () => {
+    switch (currentStep.id) {
+      case "safety": return renderSafety();
+      case "predict": return renderPredict();
+      case "heat": return renderHeat();
+      case "cool": return renderCool();
+      case "filter": return renderFilter();
+      case "result": return renderResult();
+      default: return null;
+    }
+  };
+
+  return (
+    <div style={{
+      minHeight: "100vh", background: "linear-gradient(145deg, #0c1222 0%, #111d35 50%, #0f172a 100%)",
+      color: "#e2e8f0", fontFamily: "'Noto Sans KR', sans-serif",
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700;800&display=swap');
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes pulse { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+        @keyframes flicker { 0% { transform: scale(1) translateY(0); } 100% { transform: scale(1.1) translateY(-2px); } }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        input[type=range] { height: 6px; border-radius: 3px; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.2); border-radius: 3px; }
+      `}</style>
+
+      {/* Header */}
+      <div style={{
+        padding: "16px 20px", borderBottom: "1px solid rgba(100,160,255,0.1)",
+        background: "rgba(15,23,42,0.6)", backdropFilter: "blur(10px)",
+        display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8,
+      }}>
+        <div>
+          <h1 style={{ fontSize: 18, fontWeight: 800, background: "linear-gradient(135deg, #60a5fa, #a78bfa)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+            🧪 고체 혼합물 분리 가상실험실
+          </h1>
+          <p style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>온도에 따른 용해도 차를 이용하여 순수한 고체 물질 얻기</p>
+        </div>
+        <button onClick={() => setShowVariableMode(!showVariableMode)}
+          style={{
+            padding: "6px 14px", borderRadius: 8, cursor: "pointer", fontSize: 11, fontWeight: 700,
+            background: showVariableMode ? "rgba(168,85,247,0.2)" : "rgba(168,85,247,0.08)",
+            border: "1px solid rgba(168,85,247,0.25)", color: "#a855f7", fontFamily: "'Noto Sans KR'",
+          }}>
+          ⚙️ 변인 조작 모드
+        </button>
+      </div>
+
+      {/* Variable Mode Panel */}
+      {showVariableMode && (
+        <div style={{ padding: "12px 20px", background: "rgba(168,85,247,0.06)", borderBottom: "1px solid rgba(168,85,247,0.15)" }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#c084fc", marginBottom: 8, fontFamily: "'Noto Sans KR'" }}>⚙️ 변인 조작 (실험 조건 변경)</div>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center" }}>
+            <div>
+              <label style={{ fontSize: 11, color: "#94a3b8" }}>물의 양: {waterAmount}mL</label>
+              <input type="range" min={5} max={30} value={waterAmount} onChange={(e) => setWaterAmount(Number(e.target.value))} style={{ width: 120, accentColor: "#a855f7", display: "block" }} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, color: "#94a3b8" }}>KNO₃: {kno3Amount}g</label>
+              <input type="range" min={1} max={20} value={kno3Amount} onChange={(e) => setKno3Amount(Number(e.target.value))} style={{ width: 120, accentColor: "#3b82f6", display: "block" }} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, color: "#94a3b8" }}>NaCl: {naclAmount}g</label>
+              <input type="range" min={1} max={10} value={naclAmount} onChange={(e) => setNaclAmount(Number(e.target.value))} style={{ width: 120, accentColor: "#ef4444", display: "block" }} />
+            </div>
+            <button onClick={saveExperiment}
+              style={{ padding: "6px 12px", borderRadius: 6, background: "rgba(34,197,94,0.12)", border: "1px solid rgba(34,197,94,0.25)", color: "#22c55e", fontSize: 11, cursor: "pointer", fontFamily: "'Noto Sans KR'" }}>
+              💾 현재 조건 저장
+            </button>
+          </div>
+          {experimentHistory.length > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 4 }}>📊 저장된 실험 기록:</div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {experimentHistory.map((h, i) => (
+                  <div key={i} style={{ padding: "4px 8px", borderRadius: 6, background: "rgba(15,23,42,0.5)", border: "1px solid rgba(148,163,184,0.15)", fontSize: 10, color: "#cbd5e1" }}>
+                    #{i + 1} 물 {h.water}mL | KNO₃ {h.kno3}g, NaCl {h.nacl}g → 석출: {h.kno3Crystallized}g KNO₃ ({h.finalTemp}°C)
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Warning */}
+      {warningMsg && (
+        <div style={{
+          position: "fixed", top: 80, left: "50%", transform: "translateX(-50%)", zIndex: 100,
+          padding: "10px 24px", borderRadius: 12, background: "rgba(239,68,68,0.95)", color: "#fff",
+          fontSize: 13, fontWeight: 700, fontFamily: "'Noto Sans KR'", animation: "fadeIn 0.3s ease",
+          boxShadow: "0 8px 30px rgba(239,68,68,0.3)",
+        }}>
+          {warningMsg}
+        </div>
+      )}
+
+      <div style={{ display: "flex", minHeight: "calc(100vh - 100px)" }}>
+        {/* Sidebar - Step Progress */}
+        <div style={{
+          width: 64, background: "rgba(15,23,42,0.5)", borderRight: "1px solid rgba(100,160,255,0.08)",
+          padding: "12px 0", display: "flex", flexDirection: "column", gap: 2, alignItems: "center",
+          flexShrink: 0,
+        }}>
+          {STEPS.map((s, i) => (
+            <button key={s.id}
+              onClick={() => {
+                if (i <= step) setStep(i);
+              }}
+              style={{
+                width: 48, height: 52, borderRadius: 10, border: "none", cursor: i <= step ? "pointer" : "default",
+                background: i === step ? "rgba(100,160,255,0.15)" : i < step ? "rgba(34,197,94,0.08)" : "transparent",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1,
+                opacity: i > step ? 0.35 : 1, transition: "all 0.3s",
+                borderLeft: i === step ? "3px solid #60a5fa" : "3px solid transparent",
+              }}>
+              <span style={{ fontSize: 18 }}>{i < step ? "✅" : s.icon}</span>
+              <span style={{ fontSize: 8, color: i === step ? "#60a5fa" : "#64748b", fontWeight: 700, fontFamily: "'Noto Sans KR'" }}>{s.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Main Content */}
+        <div style={{ flex: 1, padding: "16px 20px", overflowY: "auto", maxWidth: 600 }}>
+          <div style={{ animation: "fadeIn 0.4s ease" }}>
+            {renderStepContent()}
+          </div>
+
+          {/* Navigation */}
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 20, paddingTop: 12, borderTop: "1px solid rgba(100,160,255,0.08)" }}>
+            <button onClick={goBack} disabled={step === 0}
+              style={{
+                padding: "10px 20px", borderRadius: 10, cursor: step === 0 ? "default" : "pointer",
+                background: "rgba(148,163,184,0.08)", border: "1px solid rgba(148,163,184,0.15)",
+                color: step === 0 ? "#334155" : "#94a3b8", fontSize: 13, fontWeight: 700, fontFamily: "'Noto Sans KR'",
+              }}>
+              ← 이전
+            </button>
+            {step < STEPS.length - 1 && (
+              <button onClick={goNext}
+                disabled={step === 0 && !allSafetyDone}
+                style={{
+                  padding: "10px 20px", borderRadius: 10, cursor: (step === 0 && !allSafetyDone) ? "default" : "pointer",
+                  background: (step === 0 && !allSafetyDone) ? "rgba(59,130,246,0.05)" : "rgba(59,130,246,0.15)",
+                  border: "1px solid rgba(59,130,246,0.3)",
+                  color: (step === 0 && !allSafetyDone) ? "#334155" : "#60a5fa", fontSize: 13, fontWeight: 700, fontFamily: "'Noto Sans KR'",
+                }}>
+                다음 →
+              </button>
+            )}
+            {step === STEPS.length - 1 && (
+              <button onClick={() => { setStep(0); setTemperature(20); setAllDissolved(false); setCoolingDone(false); setIsCooling(false); setIsHeating(false); setFilterStep(0); setShowQuizResult(false); setQuizAnswers({}); }}
+                style={{
+                  padding: "10px 20px", borderRadius: 10, cursor: "pointer",
+                  background: "rgba(168,85,247,0.15)", border: "1px solid rgba(168,85,247,0.3)",
+                  color: "#c084fc", fontSize: 13, fontWeight: 700, fontFamily: "'Noto Sans KR'",
+                }}>
+                🔄 다시 실험하기
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right Panel - Solubility & Mass Balance */}
+        <div style={{
+          width: 340, background: "rgba(15,23,42,0.3)", borderLeft: "1px solid rgba(100,160,255,0.08)",
+          padding: "12px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 12,
+          flexShrink: 0,
+        }}>
+          <SolubilityCurve currentTemp={temperature} waterAmount={waterAmount} kno3Total={kno3Amount} naclTotal={naclAmount} />
+          <MassBalance kno3D={kno3Dissolved} kno3S={kno3Solid} naclD={naclDissolved} naclS={naclSolid} waterAmount={waterAmount} />
+
+          {/* Legend */}
+          <div style={{ background: "rgba(15,23,42,0.6)", borderRadius: 12, padding: 12, border: "1px solid rgba(100,160,255,0.15)" }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "#94a3b8", marginBottom: 6, fontFamily: "'Noto Sans KR'" }}>🎨 입자 범례</div>
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#3b82f6" }} />
+                <span style={{ fontSize: 11, color: "#cbd5e1" }}>KNO₃ (용해)</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#ef4444" }} />
+                <span style={{ fontSize: 11, color: "#cbd5e1" }}>NaCl (용해)</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <div style={{ width: 0, height: 0, borderLeft: "5px solid transparent", borderRight: "5px solid transparent", borderBottom: "10px solid #2563eb" }} />
+                <span style={{ fontSize: 11, color: "#cbd5e1" }}>KNO₃ (결정)</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                <div style={{ width: 8, height: 8, background: "#dc2626" }} />
+                <span style={{ fontSize: 11, color: "#cbd5e1" }}>NaCl (결정)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div style={{
+        padding: "12px 20px", borderTop: "1px solid rgba(100,160,255,0.08)",
+        background: "rgba(15,23,42,0.5)", textAlign: "center",
+        fontSize: 11, color: "#475569", fontFamily: "'Noto Sans KR'",
+      }}>
+        제작자 : 과학체육관 & 송쌤과학 &nbsp;|&nbsp; Last updated : 2026-02-25
+      </div>
+    </div>
+  );
+}
+
+// ─── Microscope View Component ───────────────────────────────────────────
+function MicroscopeView({ kno3Amount, naclAmount, coolingSpeed }) {
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+
+    ctx.fillStyle = "#0a0a1a";
+    ctx.fillRect(0, 0, W, H);
+
+    // Vignette circle
+    const grad = ctx.createRadialGradient(W / 2, H / 2, W * 0.3, W / 2, H / 2, W * 0.5);
+    grad.addColorStop(0, "transparent");
+    grad.addColorStop(1, "rgba(0,0,0,0.95)");
+
+    // Draw crystals
+    const crystalSize = coolingSpeed > 70 ? [4, 8] : coolingSpeed > 40 ? [8, 16] : [14, 25];
+    const numCrystals = Math.round(kno3Amount * 5);
+
+    for (let i = 0; i < Math.min(numCrystals, 40); i++) {
+      const x = 30 + Math.random() * (W - 60);
+      const y = 30 + Math.random() * (H - 60);
+      const size = crystalSize[0] + Math.random() * (crystalSize[1] - crystalSize[0]);
+      const angle = Math.random() * Math.PI * 2;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+
+      // Needle-like crystal for KNO3
+      ctx.beginPath();
+      ctx.moveTo(0, -size);
+      ctx.lineTo(size * 0.3, 0);
+      ctx.lineTo(0, size);
+      ctx.lineTo(-size * 0.3, 0);
+      ctx.closePath();
+
+      const cg = ctx.createLinearGradient(-size * 0.3, -size, size * 0.3, size);
+      cg.addColorStop(0, "rgba(100,160,255,0.3)");
+      cg.addColorStop(0.5, "rgba(140,200,255,0.6)");
+      cg.addColorStop(1, "rgba(80,130,230,0.2)");
+      ctx.fillStyle = cg;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(160,200,255,0.4)";
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // Overlay
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Crosshair
+    ctx.strokeStyle = "rgba(255,255,255,0.15)";
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H);
+    ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2);
+    ctx.stroke();
+  }, [kno3Amount, naclAmount, coolingSpeed]);
+
+  return (
+    <canvas ref={canvasRef} width={280} height={200}
+      style={{ width: "100%", height: "auto", borderRadius: 12, border: "2px solid rgba(168,85,247,0.2)" }} />
+  );
+}
